@@ -1,0 +1,8 @@
+{
+  "name": "shopify-speed-playbook",
+  "version": "1.0.0",
+  "description": "Shopify mobile PageSpeed / Core Web Vitals project playbook for client themes: score math, hard rules, ceiling test, first-party fixes, load-tracking-on-interaction with a never-hold list, verification gates, bounded agent swarm, reporting and live push protocol.",
+  "author": { "name": "KLOC Technologies", "url": "https://github.com/kloc-mksd" },
+  "repository": "https://github.com/kloc-mksd/shopify-speed-playbook",
+  "keywords": ["shopify", "pagespeed", "core-web-vitals", "lighthouse", "performance"]
+}

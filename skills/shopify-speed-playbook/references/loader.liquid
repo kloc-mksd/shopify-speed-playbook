@@ -1,0 +1,131 @@
+{%- comment -%}
+  tp-gate.liquid: tracking and marketing scripts start at the shopper's first real interaction.
+  Generic version of the loader shipped in the reference project (Nov 2026). Save it as snippets/tp-gate.liquid and render
+  it as the FIRST thing inside <head> in layout/theme.liquid:
+      {%- unless request.design_mode -%}{%- render 'tp-gate' -%}{%- endunless -%}
+  App embeds are injected just before </head>, so this runs before all of them.
+
+  PER STORE: edit only HOLD and HOLD_TAG. Fill them from scriptmap.js output (who inserts what) and the Phase B ceiling test.
+  Verify with gatecheck.js (held hosts silent before input, same hits as live after one tap), atctrack.js (first-tap
+  add_to_cart) and fastcheckout.js (checkout on Slow 4G and 60 KB/s).
+
+  NEVER put these in HOLD or HOLD_TAG:
+    - /cdn/wpm/  (Shopify pixel manager: a first-tap add to cart loses GA4/Meta/Bing add_to_cart)
+    - the checkout provider and the cart drawer app, plus anything they load (checkout preload frames, SDKs)
+    - /checkouts/internal/preloads.js (Shopify checkout preloads)
+    - anything a shopper sees or uses: reviews, EMI/BNPL, chat, search, popups, video, consent banner, theme code
+
+  Data trade-off (tell marketing): a visitor who never touches the page sends no held tracking; GTM click triggers miss
+  clicks made before GTM loads (first input + 2.5 s). dataLayer / gtag / fbq / clarity calls are queued, not lost.
+  Code that must wait: window.__tpGate.released() or window event 'tp:released'.
+  Rollback = delete the render line in <head>.
+{%- endcomment -%}
+<script>
+(function () {
+  if (window.__tpGate) return;
+  var W = window, D = document, NP = Node.prototype, EP = Element.prototype;
+
+  // Scripts that OTHER scripts insert at runtime (src match). Reference-project list; trim or extend per store.
+  var HOLD = /googletagmanager\.com|google-analytics\.com|googleadservices\.com|doubleclick\.net|connect\.facebook\.net|clarity\.ms|bat\.bing\.com|bzrcdn\.openai\.com|criteo\.(com|net)|taboola\.com|outbrain\.com|google\.com\/recaptcha|gstatic\.com\/recaptcha/i;
+  // Parser-inserted <script src> tags (app embeds) to hold. Examples from the reference project: MoEngage SDK, BIK web push.
+  var HOLD_TAG = /cdn\.moengage\.com\/release|bikWebpush/i;
+
+  var queue = [], released = false;
+  var gate = W.__tpGate = { queue: queue, released: function () { return released; } };
+
+  function isScript(n) { return n && n.nodeType === 1 && n.tagName === 'SCRIPT'; }
+  function srcOf(n) { return (n.getAttribute && n.getAttribute('src')) || ''; }
+
+  // 1. runtime-inserted scripts: kept out of the DOM until the release
+  [[NP, 'appendChild'], [NP, 'insertBefore'], [EP, 'append'], [EP, 'prepend']].forEach(function (pm) {
+    var P = pm[0], m = pm[1], orig = P[m];
+    if (!orig) return;
+    gate['orig_' + m] = orig;
+    P[m] = function (n, ref) {
+      if (!released && isScript(n) && HOLD.test(srcOf(n))) {
+        queue.push({ kind: 'dyn', node: n, parent: this, ref: m === 'insertBefore' ? ref : null });
+        return n;
+      }
+      return orig.apply(this, arguments);
+    };
+  });
+
+  // 2. parser-inserted tags: type flipped before the parser prepares the script (MutationObserver callbacks run in the
+  //    microtask checkpoint the HTML parser performs before each script). Not run; the preload scanner still downloads it.
+  var mo = new MutationObserver(function (ms) {
+    if (released) return;
+    for (var i = 0; i < ms.length; i++) {
+      var add = ms[i].addedNodes;
+      for (var j = 0; j < add.length; j++) {
+        var n = add[j];
+        if (isScript(n) && !n.__tpHeld && HOLD_TAG.test(srcOf(n))) {
+          n.__tpHeld = 1;
+          queue.push({ kind: 'tag', node: n, sync: !n.async && !n.defer, type: n.getAttribute('type') });
+          n.setAttribute('type', 'text/tp-held');
+        }
+      }
+    }
+  });
+  mo.observe(D.documentElement, { childList: true, subtree: true });
+  D.addEventListener('DOMContentLoaded', function () { mo.takeRecords(); mo.disconnect(); });
+
+  // 3. release on the first real input. Never 'scroll' (sliders and tickers scroll by themselves), never a timer
+  //    (a lab trace would release it), synthetic events ignored.
+  var EVENTS = ['pointerdown', 'touchstart', 'keydown', 'wheel', 'mousemove'];
+  function release(e) {
+    if (released || (e && e.isTrusted === false)) return;
+    released = true;
+    EVENTS.forEach(function (t) { W.removeEventListener(t, release, { passive: true, capture: true }); });
+    // never before the document is parsed; the 2.5 s lets the shopper's own first action (e.g. add to cart) finish
+    // first (immediate replay: cart drawer ready at 5.5 s vs 1.9 s on live). Events from these seconds wait in queues.
+    var start = function () { setTimeout(replay, 2500); };
+    if (D.readyState === 'loading') D.addEventListener('DOMContentLoaded', start); else start();
+  }
+  EVENTS.forEach(function (t) { W.addEventListener(t, release, { passive: true, capture: true }); });
+
+  // DOMContentLoaded / load listeners added by replayed scripts (the page is past both) fire right away
+  function patchLate(target) {
+    var add = target.addEventListener;
+    target.addEventListener = function (type, fn) {
+      if (gate.replaying && typeof fn === 'function' &&
+          ((type === 'DOMContentLoaded' && D.readyState !== 'loading') || (type === 'load' && target === W && D.readyState === 'complete'))) {
+        setTimeout(function () { try { fn.call(target, new Event(type)); } catch (e) {} }, 0);
+      }
+      return add.apply(this, arguments);
+    };
+  }
+  patchLate(D); patchLate(W);
+
+  function insertDyn(q) {
+    var n = q.node, ok = q.ref && q.ref.parentNode === q.parent;
+    if (ok) gate.orig_insertBefore.call(q.parent, n, q.ref);
+    else gate.orig_appendChild.call(q.parent && q.parent.isConnected ? q.parent : D.head, n);
+  }
+
+  // replay in the original order; scripts that were sync wait for the previous one (4 s cap)
+  function replay() {
+    gate.replaying = true;
+    try { W.dispatchEvent(new Event('tp:released')); } catch (e) {}
+    var i = 0;
+    function next() {
+      if (i >= queue.length) { setTimeout(function () { gate.replaying = false; }, 3000); return; }
+      var q = queue[i++], n = q.node, s;
+      try {
+        if (q.kind === 'dyn') { insertDyn(q); return setTimeout(next, 0); }
+        s = D.createElement('script');
+        for (var a = 0; a < n.attributes.length; a++) { var at = n.attributes[a]; if (at.name !== 'type') s.setAttribute(at.name, at.value); }
+        if (q.type) s.setAttribute('type', q.type);
+        if (q.sync) {
+          s.async = false;
+          var done = false, go = function () { if (!done) { done = true; setTimeout(next, 0); } };
+          s.onload = s.onerror = go; setTimeout(go, 4000);
+        }
+        if (n.parentNode) { gate.orig_insertBefore.call(n.parentNode, s, n); n.parentNode.removeChild(n); }
+        else gate.orig_appendChild.call(D.head, s);
+        if (!q.sync) setTimeout(next, 0);
+      } catch (e) { setTimeout(next, 0); }
+    }
+    next();
+  }
+})();
+</script>

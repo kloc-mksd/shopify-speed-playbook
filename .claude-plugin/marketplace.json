@@ -1,0 +1,15 @@
+{
+  "$schema": "https://code.claude.com/schemas/marketplace.json",
+  "name": "kloc-shopify-speed",
+  "description": "KLOC Technologies Shopify speed playbook.",
+  "owner": { "name": "KLOC Technologies", "url": "https://github.com/kloc-mksd" },
+  "plugins": [
+    {
+      "name": "shopify-speed-playbook",
+      "source": "./",
+      "description": "Run a Shopify mobile PageSpeed / Core Web Vitals project on a client theme without removing features, changing visuals or changing customer steps.",
+      "version": "1.0.0",
+      "category": "shopify"
+    }
+  ]
+}
